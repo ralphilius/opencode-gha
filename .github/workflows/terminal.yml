@@ -86,7 +86,6 @@ jobs:
       - name: Run OpenCode Agent
         id: run-agent
         env:
-          KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
           PROMPT: ${{ github.event_name == 'issues' && github.event.issue.body || github.event.comment.body }}
         run: |
           touch agent_output.log
@@ -96,10 +95,10 @@ jobs:
           
           if [[ "${{ steps.restore-brain.outputs.has_session }}" == "true" ]]; then
              echo "🔄 Continuing session..."
-             opencode run --continue "$PROMPT" --model kimi-for-coding/k2p5 2>&1 | tee agent_output.log
+             opencode run --continue "$PROMPT" 2>&1 | tee agent_output.log
           else
              echo "🆕 Starting session..."
-             opencode run "$PROMPT" --model kimi-for-coding/k2p5 2>&1 | tee agent_output.log
+             opencode run "$PROMPT" 2>&1 | tee agent_output.log
           fi
           
           EXIT_CODE=${PIPESTATUS[0]}

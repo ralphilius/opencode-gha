@@ -21,7 +21,7 @@ This repository provides a GitHub Actions workflow that enables AI coding sessio
 - **Branch Management**: Work is saved to isolated branches (`opencode/work-{issue-number}`)
 - **Auto-Cleanup**: Closing an issue deletes temporary branches
 - **Secure**: Uses OIDC tokens for authentication, filters sensitive output
-- **Model Support**: Uses `kimi-for-coding/k2p5` for high-quality code generation
+- **Model Support**: Configurable via `opencode.json` (uses OpenCode default if not specified)
 
 ## Setup
 
@@ -32,10 +32,19 @@ This repository provides a GitHub Actions workflow that enables AI coding sessio
    ```
 
 2. **Configure secrets**:
-   - Add `KIMI_API_KEY` to your repository secrets
+   - Add your LLM provider API key (e.g., `KIMI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) to your repository secrets
    - Ensure GitHub Actions has write permissions (contents, issues, PRs)
 
 3. **Create the `opencode` label** in your repository
+
+4. **Configure the model** (optional) in `opencode.json`:
+   ```json
+   {
+     "$schema": "https://opencode.ai/config.json",
+     "model": "openai/gpt-5.3-codex"
+   }
+   ```
+   If not specified, uses OpenCode's default model. See [OpenCode Models](https://opencode.ai/docs/models/) for available options.
 
 ## Usage
 
@@ -92,7 +101,7 @@ opencode/state-{issue-number}    # Session state/memory
 ## Requirements
 
 - GitHub repository with Actions enabled
-- `KIMI_API_KEY` secret configured
+- LLM provider API key configured (e.g., `KIMI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`)
 - GitHub token with write permissions
 
 ## License
