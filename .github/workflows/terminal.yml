@@ -1,0 +1,190 @@
+name: OpenCode Session
+
+on:
+  issues:
+    types: [labeled, closed] # Added 'closed' for cleanup
+  issue_comment:
+    types: [created]
+
+concurrency:
+  group: opencode-session-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  # ====================================================
+  # JOB 1: THE AGENT (Runs on Comment/Label)
+  # ====================================================
+  opencode-terminal:
+    if: >-
+      github.event.action != 'closed' && (
+        (github.event_name == 'issues' && github.event.action == 'labeled' && github.event.label.name == 'opencode') ||
+        (github.event_name == 'issue_comment' && github.event.action == 'created' && contains(github.event.issue.labels.*.name, 'opencode') && github.event.comment.user.type != 'Bot' && github.event.comment.user.id == github.event.issue.user.id)
+      )
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Setup Git Identity
+        run: |
+          git config --global user.name "OpenCode Bot"
+          git config --global user.email "bot@opencode.dev"
+
+      # --- STEP 1: INSTALL CLI ---
+      - name: Install OpenCode
+        run: |
+          curl -fsSL https://opencode.ai/install | bash
+          echo "$HOME/.opencode/bin" >> $GITHUB_PATH
+
+      # --- STEP 2: LOAD WORK BRANCH ---
+      - name: Checkout Work Branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore Work State
+        run: |
+          WORK_BRANCH="opencode/work-${{ github.event.issue.number }}"
+          if git ls-remote --exit-code --heads origin "$WORK_BRANCH"; then
+            git fetch origin "$WORK_BRANCH"
+            git checkout "$WORK_BRANCH"
+            git reset --hard "origin/$WORK_BRANCH"
+            
+            # Undo the previous WIP commit so we are in "Dirty State"
+            if [[ "$(git log -1 --pretty=%B)" == "🚧 WIP_STATE_SAVE" ]]; then
+               git reset --soft HEAD~1
+            fi
+          else
+            git checkout main
+            git checkout -b "$WORK_BRANCH"
+          fi
+
+      # --- STEP 3: RESTORE BRAIN ---
+      - name: Restore Agent Brain
+        id: restore-brain
+        run: |
+          STATE_BRANCH="opencode/state-${{ github.event.issue.number }}"
+          OPENCODE_DIR="$HOME/.local/share/opencode"
+          mkdir -p "$OPENCODE_DIR"
+          echo "has_session=false" >> $GITHUB_OUTPUT
+          
+          if git ls-remote --exit-code --heads origin "$STATE_BRANCH"; then
+            git fetch origin "$STATE_BRANCH"
+            git show "origin/$STATE_BRANCH:state.tar.gz" > state.tar.gz
+            if [ -s state.tar.gz ]; then
+              tar -xzf state.tar.gz -C "$OPENCODE_DIR"
+              rm state.tar.gz
+              echo "has_session=true" >> $GITHUB_OUTPUT
+            fi
+          fi
+
+      # --- STEP 4: RUN AGENT (Clean Output) ---
+      - name: Run OpenCode Agent
+        id: run-agent
+        env:
+          KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
+          PROMPT: ${{ github.event_name == 'issues' && github.event.issue.body || github.event.comment.body }}
+        run: |
+          touch agent_output.log
+          
+          # Don't exit on error immediately, we want to log it
+          set +e
+          
+          if [[ "${{ steps.restore-brain.outputs.has_session }}" == "true" ]]; then
+             echo "🔄 Continuing session..."
+             opencode run --continue "$PROMPT" --model kimi-for-coding/k2p5 2>&1 | tee agent_output.log
+          else
+             echo "🆕 Starting session..."
+             opencode run "$PROMPT" --model kimi-for-coding/k2p5 2>&1 | tee agent_output.log
+          fi
+          
+          EXIT_CODE=${PIPESTATUS[0]}
+          echo "AGENT_EXIT_CODE=$EXIT_CODE" >> $GITHUB_ENV
+
+      # --- STEP 5: REPLY (Filter Garbage) ---
+      - name: Post Agent Reply
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Filter out JWT tokens, OIDC urls, and Env Var dumps
+          # 1. Remove ANSI colors
+          sed -r "s/\x1B\[([0-9]{1,2}(;[0-9]{1,2})?)?[mGK]//g" agent_output.log > plain.log
+          
+          # 2. Filter garbage lines (tokens, internal IDs, empty env echoes)
+          grep -vE "ACTIONS_ID_TOKEN|GITHUB_TOKEN|GH_TOKEN|eyJh|Start your response|echo \"|opencode run" plain.log > clean.log
+          
+          echo "### 🤖 OpenCode Session" > comment.md
+          # Only show last 200 lines to keep comment clean
+          tail -n 200 clean.log >> comment.md
+          
+          gh issue comment ${{ github.event.issue.number }} --body-file comment.md
+          
+          if [ "$AGENT_EXIT_CODE" -ne 0 ]; then
+            exit $AGENT_EXIT_CODE
+          fi
+
+      # --- STEP 6: SAVE WORK (Force Push) ---
+      - name: Sync & Save Work
+        run: |
+          SESSION_BRANCH="opencode/work-${{ github.event.issue.number }}"
+          CURRENT_BRANCH=$(git branch --show-current)
+          
+          # 1. Handle Feature Branch Switch
+          if [[ "$CURRENT_BRANCH" != "$SESSION_BRANCH" ]]; then
+             LAST_COMMIT=$(git rev-parse HEAD)
+             git checkout "$SESSION_BRANCH" || git checkout -b "$SESSION_BRANCH"
+             git merge "$LAST_COMMIT"
+          fi
+          
+          # 2. Save Dirty State
+          git add .
+          if ! git diff-index --quiet HEAD; then
+             git commit -m "🚧 WIP_STATE_SAVE"
+             
+             # FORCE PUSH is crucial here!
+             # We soft-reset the previous WIP, so now we overwrite it with the new WIP.
+             # This prevents "WIP -> WIP -> WIP" history pile-up.
+             git push -f origin "$SESSION_BRANCH"
+          else
+             # If clean, ensure remote matches local
+             git push origin "$SESSION_BRANCH"
+          fi
+
+      # --- STEP 7: SAVE BRAIN ---
+      - name: Save Agent Brain
+        run: |
+          STATE_BRANCH="opencode/state-${{ github.event.issue.number }}"
+          OPENCODE_DIR="$HOME/.local/share/opencode"
+          
+          if [ -d "$OPENCODE_DIR" ]; then
+             tar -czf /tmp/state.tar.gz -C "$OPENCODE_DIR" .
+             
+             if git ls-remote --exit-code --heads origin "$STATE_BRANCH"; then
+               git checkout "$STATE_BRANCH"
+               git reset --hard "origin/$STATE_BRANCH"
+             else
+               git checkout --orphan "$STATE_BRANCH"
+               git rm -rf .
+             fi
+             
+             mv /tmp/state.tar.gz ./state.tar.gz
+             git add state.tar.gz
+             git commit -m "Update State"
+             git push -f origin "$STATE_BRANCH"
+          fi
+
+  # ====================================================
+  # JOB 2: CLEANUP (Runs when Issue is Closed)
+  # ====================================================
+  cleanup-session:
+    if: github.event_name == 'issues' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete Session Branches
+        run: |
+          git push origin --delete "opencode/work-${{ github.event.issue.number }}" || true
+          git push origin --delete "opencode/state-${{ github.event.issue.number }}" || true
