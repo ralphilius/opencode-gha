@@ -55,7 +55,18 @@ Simply comment on the issue. Only the original issue author can continue the ses
 Close the issue - all temporary branches will be automatically cleaned up.
 ```
 
-## Workflow Details
+## Workflow Triggers
+
+The workflow runs on the following conditions:
+
+### Start a Session
+- **Issue labeled**: When an issue is labeled with `opencode`
+- **Comment created**: When a comment is added to an issue that has the `opencode` label (only the original issue author can trigger this)
+
+### End a Session
+- **Issue closed**: When an issue is closed (automatically cleans up temporary branches)
+
+## Workflow Jobs
 
 The workflow consists of two jobs:
 
